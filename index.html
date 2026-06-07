@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Example Tier 2 App</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body data-theme="light">
+    <main>
+      <h1>Example Tier 2 App</h1>
+      <p>
+        This template app exercises the <code>window.aiHub</code> SDK end to end.
+        Open the DevTools console to see the <code>[tier2-bridge]</code> events
+        the HUB logs.
+      </p>
+
+      <section>
+        <h2>SDK status</h2>
+        <p>Bridge: <code id="bridge-status">connecting…</code></p>
+        <p>Current theme (pushed by HUB): <code id="theme-display">—</code></p>
+      </section>
+
+      <section>
+        <h2>Get user context (cap: <code>context</code>)</h2>
+        <button id="btn-get-context" type="button">Fetch context</button>
+        <pre id="context-display">(click the button)</pre>
+      </section>
+
+      <section>
+        <h2>Notify the HUB (cap: <code>notify</code>)</h2>
+        <button id="btn-notify-info" type="button">Send info notification</button>
+        <button id="btn-notify-warn" type="button">Send warn notification</button>
+      </section>
+
+      <section>
+        <h2>Auto-resize (always available)</h2>
+        <p>
+          This iframe asks the HUB to match its scroll height on every layout
+          change. The growth filler below proves resize() works without
+          declaring a capability.
+        </p>
+        <button id="btn-grow" type="button">Add 100 px of filler</button>
+        <div id="filler" style="background: #f4f4f4;"></div>
+      </section>
+    </main>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

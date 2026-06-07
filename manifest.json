@@ -1,0 +1,8 @@
+{
+  "manifestVersion": 1,
+  "name": "Example Tier 2 App",
+  "description": "Template starter — demonstrates the window.aiHub SDK end to end: ready(), getContext(), notify(), resize(), and theme push.",
+  "appVersion": "1.0.0",
+  "entry": "index.html",
+  "capabilities": ["notify", "theme", "context"]
+}

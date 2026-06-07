@@ -1,0 +1,91 @@
+/* Functional-bare stylesheet — system fonts, plain layout. Replace with
+   whatever you want; the SDK does not care about styling. */
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  margin: 0;
+  padding: 16px;
+  max-width: 640px;
+  color: #222;
+  background: #fff;
+}
+
+body[data-theme='dark'] {
+  color: #eaeaea;
+  background: #1a1a1a;
+}
+
+h1 {
+  font-size: 18px;
+  margin: 0 0 12px;
+}
+
+h2 {
+  font-size: 14px;
+  margin: 16px 0 6px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #555;
+}
+
+body[data-theme='dark'] h2 {
+  color: #bbb;
+}
+
+section {
+  border-top: 1px solid #ddd;
+  padding-top: 12px;
+  margin-top: 16px;
+}
+
+body[data-theme='dark'] section {
+  border-top-color: #333;
+}
+
+button {
+  font: inherit;
+  padding: 6px 12px;
+  margin: 4px 4px 4px 0;
+  cursor: pointer;
+  background: #fff;
+  border: 1px solid #888;
+  border-radius: 3px;
+}
+
+body[data-theme='dark'] button {
+  background: #2a2a2a;
+  color: inherit;
+  border-color: #555;
+}
+
+button:hover {
+  background: #f4f4f4;
+}
+
+body[data-theme='dark'] button:hover {
+  background: #333;
+}
+
+pre {
+  background: #f4f4f4;
+  padding: 8px;
+  border-radius: 3px;
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
+
+body[data-theme='dark'] pre {
+  background: #2a2a2a;
+}
+
+code {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 0.92em;
+}
