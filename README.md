@@ -1,0 +1,284 @@
+# ai-hub-app-template
+
+Template Vite + TypeScript pour construire une **app Tier 2** sur AI HUB
+Clayens. Forke ce repo, code ton app, packagee-la en ZIP, uploade le ZIP
+dans le HUB.
+
+---
+
+## What is this?
+
+AI HUB Clayens is a centralized enterprise platform that surfaces AI agents,
+apps, and prompts for ~5000 collaborators. **Tier 2 apps** are
+non-conversational interactive web apps — calculators, dashboards,
+simulators, generators — that run inside a sandboxed iframe mounted by the
+HUB.
+
+This template is the **starting point** every Tier 2 maker uses. It ships:
+
+- A working Vite + TypeScript scaffold.
+- A **synced copy** of the HUB's SDK (`window.aiHub`) — the official surface
+  for HUB↔bundle communication, ADR-010.
+- A `manifest.json` template with the V1 fields the HUB enforces.
+- A packaging script that validates the manifest, walks `dist/`, and zips
+  the build into a bundle the HUB will accept.
+- A minimal example app that demonstrates every SDK method.
+
+The example app is intentionally functional-bare — system fonts, no
+framework, no design. Replace it with your own UI.
+
+---
+
+## Prerequisites
+
+- **Node.js 20 or newer** (the scaffold tests on 22).
+- **npm** (lockfile is `package-lock.json`).
+
+---
+
+## Quick start
+
+```bash
+# 1. Fork or clone this repo.
+git clone https://github.com/ClayensAI/ai-hub-app-template.git my-app
+cd my-app
+
+# 2. Copy the env file and edit VITE_HUB_ORIGIN to match the HUB you
+#    will embed against (see "Configuring VITE_HUB_ORIGIN" below).
+cp .env.example .env.local
+$EDITOR .env.local
+
+# 3. Install dependencies.
+npm install
+
+# 4. Run the dev server. Vite picks an available port (usually 5173).
+#    Note that opening the dev URL directly will fail SDK connection — the
+#    SDK only works inside the HUB's iframe. The dev server is useful for
+#    iterating on your UI; SDK testing happens through the HUB.
+npm run dev
+
+# 5. Edit `manifest.json` (name, description, appVersion, capabilities)
+#    and `src/main.ts` (your app code).
+
+# 6. Build + package. Produces ./bundle-<name>-<appVersion>.zip.
+npm run package
+
+# 7. Upload the ZIP through the HUB to publish your bundle.
+```
+
+---
+
+## The SDK — what your app can do
+
+The SDK at `src/ai-hub-sdk/ai-hub-sdk.ts` exposes a typed API once you
+connect:
+
+```ts
+import { connectToHub } from './ai-hub-sdk/ai-hub-sdk'
+
+const aiHub = await connectToHub({
+  hubOrigin: import.meta.env.VITE_HUB_ORIGIN,
+})
+```
+
+### Methods
+
+| Method | Capability gate | Purpose |
+|---|---|---|
+| `ready()` | — | Announce the bundle is ready. Triggers the initial `theme` push if `theme` is declared. |
+| `getContext()` | `context` | Resolve with `{ displayName, theme, locale }`. Strict-fields — NO `oid`, NO `email`, NO `roles`. Times out after 5 s if the cap was not declared. |
+| `onThemeChange(cb)` | `theme` | Subscribe to HUB theme pushes. V1 sends one initial theme after `ready` if the cap is declared; further pushes will fire when the HUB theme switcher lands. Returns an unsubscribe function. |
+| `resize(height)` | — | Ask the HUB to set the iframe's height (integer px, 1..10000). Out-of-range values are dropped by the HUB. |
+| `notify(severity, message)` | `notify` | Send a transient notification. Plain text 1..200 chars, severity `'info'` or `'warn'`. The HUB audits severity + length only — the text never enters the audit string (log-injection guard). |
+
+### Capability gates — declare what you call
+
+Every method except `ready` and `resize` is **capability-gated**. The HUB
+checks `manifest.capabilities` and silently drops any message whose
+capability you did not declare.
+
+| If you call… | …declare in `manifest.capabilities` |
+|---|---|
+| `getContext()` | `"context"` |
+| `onThemeChange(...)` (to receive theme pushes) | `"theme"` |
+| `notify(...)` | `"notify"` |
+| `ready()` / `resize(...)` | (no declaration needed) |
+
+If you call a method whose capability is not declared, the HUB drops the
+message and logs `[tier2-bridge] reject: capability-not-declared` in its
+DevTools console. Your call has no effect.
+
+### Why a stolen / forwarded port is bounded by design
+
+The HUB↔bundle channel is a `MessageChannel` with port transfer (ADR-010).
+A captured port can carry only the V1 surface above — five message types,
+all read-mostly, none mutating HUB state, none carrying tokens or PII.
+The strict-fields `getContext` response is the load-bearing invariant
+behind this safety: even a malicious/stolen port leaks at most a
+display name, theme, and locale.
+
+---
+
+## The manifest
+
+`manifest.json` at the repo root declares your app to the HUB.
+
+| Field | Type / constraint | Required | Default in template |
+|---|---|---|---|
+| `manifestVersion` | literal `1` | yes | `1` |
+| `name` | string 1..120 | yes | `"Example Tier 2 App"` |
+| `description` | string 1..2000 | yes | (a one-line demo) |
+| `appVersion` | semver `MAJOR.MINOR.PATCH[-prerelease]` | yes | `"1.0.0"` |
+| `entry` | path-safe string, **`.html` or `.htm` only** | yes | `"index.html"` |
+| `icon` | optional path-safe string | no | omitted |
+| `capabilities` | array of `"notify" \| "theme" \| "context"` | no | `["notify","theme","context"]` |
+
+The `entry` field is the iframe document root and must be HTML —
+the HUB rejects `.json`, `.js`, `.map`, etc. there. Other assets your
+bundle ships can use any allowed extension (see below).
+
+`manifest.json` is validated locally by `scripts/package.mjs` against the
+synced Zod schema **before** the ZIP is produced — you see a clear error
+locally rather than at upload time.
+
+### Common manifest errors
+
+| Symptom (during `npm run package`) | Cause |
+|---|---|
+| `entry must be a safe relative path` | `entry` contains `..`, `/` prefix, `\`, `://`, or `\0`. |
+| `entry "x.json" is not an HTML extension` (HUB-side at upload) | `entry` is not `.html` or `.htm`. |
+| `appVersion must be MAJOR.MINOR.PATCH` | `appVersion` is not strict semver (e.g. `"1.0"` or `"v1.0.0"`). |
+| `Invalid enum value … in capabilities` | A capability outside `notify` / `theme` / `context`. |
+
+---
+
+## Configuring `VITE_HUB_ORIGIN`
+
+The SDK validates `event.origin === VITE_HUB_ORIGIN` **strict-equal** on
+the init handshake (ADR-010, no regex, no `.endsWith()`). A mismatch
+silently drops the handshake — `connectToHub()` rejects with a
+**10-second timeout error** in DevTools.
+
+`VITE_HUB_ORIGIN` must match the actual HUB origin including the port.
+**Even one character off** (3000 vs 3001, http vs https, trailing
+slash) breaks the handshake.
+
+| Environment | Value |
+|---|---|
+| Local dev (HUB on Next default port, often `:3001` because `:3000` is busy) | `http://localhost:3001` |
+| Local dev (HUB on `:3000`) | `http://localhost:3000` |
+| Clayens staging | `# TODO: confirmer` — see `.env.example` |
+| Clayens production | `# TODO: confirmer` — see `.env.example` |
+
+### Symptom: 10-second SDK timeout
+
+`HubInitTimeoutError: Timed out waiting for HUB init envelope` after 10 s
+means the handshake never validated. Check, in order:
+
+1. `VITE_HUB_ORIGIN` matches the HUB's actual origin (port included).
+2. The HUB is actually running and serving the wrapper page that mounts your iframe.
+3. The HUB log shows `[tier2-bridge] ready` for your bundle (= the handshake completed but your code never called `aiHub.ready()`).
+
+---
+
+## Build and package
+
+```bash
+npm run package
+```
+
+…runs `vite build` then `scripts/package.mjs`, which:
+
+1. Validates `manifest.json` via the local Zod schema (fail-fast).
+2. Asserts `dist/<manifest.entry>` exists on disk.
+3. Copies `manifest.json` into `dist/manifest.json` (root of the future ZIP).
+4. Walks `dist/` recursively:
+   - rejects symlinks,
+   - rejects paths that fail the same path-safety check the HUB runs,
+   - rejects extensions outside the allowed set,
+   - enforces caps: ≤ 1000 entries, ≤ 200 MB uncompressed, per-entry ratio ≤ 100.
+5. Zips with deflate (`archiver`).
+6. Checks the final ZIP is ≤ 50 MB compressed.
+
+Output: `./bundle-<name>-<appVersion>.zip`.
+
+### Allowed file extensions
+
+The HUB serves only these extensions; the packaging script rejects
+anything else (a single foreign extension fails the whole build):
+
+```
+.html  .htm  .js  .mjs  .css  .json
+.png  .jpg  .jpeg  .gif  .svg  .webp  .ico
+.woff  .woff2  .ttf  .eot
+.txt  .md  .map  .webmanifest
+```
+
+If your build pipeline produces something else (e.g. `.wasm`, `.avif`),
+either eliminate it or open a request on the HUB side to add it to the
+whitelist.
+
+---
+
+## What you cannot do (yet)
+
+The Tier 2 sandbox is deliberately tight. V1 limitations:
+
+- **No REST calls back to the HUB.** The SDK is a closed capability
+  surface. There is no generic "run this" channel by design (`security.md`
+  §14 r7).
+- **No top-frame navigation.** The iframe is `sandbox="allow-scripts"`
+  (no `allow-top-navigation`).
+- **No `eval` / `new Function(string)` of network-fetched code.** The HUB
+  enforces a strict CSP on the byte response.
+- **No cookies, no `localStorage` shared with the HUB.** The iframe is
+  opaque-origin (ADR-010); cookies are not yours.
+- **No service worker.** Not supported in opaque-origin iframes by spec.
+- **No third-party iframes.** Your bundle cannot mount nested iframes
+  into other origins through the sandbox.
+
+---
+
+## Updating the SDK (mainteneur — advanced)
+
+The four files under `src/ai-hub-sdk/` are **synced from the HUB**. To
+pull a fresh copy:
+
+```bash
+AI_HUB_PLATFORM_DIR=/path/to/ai-hub-platform npm run sync:sdk
+```
+
+The script:
+
+- Reads `protocol.ts`, `ai-hub-sdk.ts`, `manifest.ts`, `path-safety.ts` from the HUB.
+- Strips `import 'server-only'` from the two Zod files (the only sanctioned modification).
+- Prepends a `// GENERATED — DO NOT EDIT` header on each.
+- Prints the HUB short SHA — use it as the commit message:
+
+```bash
+git commit -am "chore(sdk): sync from ai-hub-platform@<sha>"
+```
+
+**Direction is one-way: HUB → template.** Edits to `src/ai-hub-sdk/` files
+are discarded on the next sync. If the protocol must change, the change
+lands first in `ai-hub-platform`, then this template pulls it.
+
+---
+
+## Troubleshooting
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| SDK times out after 10 s | `VITE_HUB_ORIGIN` mismatch | Match the HUB's actual origin (port included) |
+| `manifest.entry "X" is missing from dist/` | Vite did not produce `X` | Make sure `manifest.entry` matches what Vite outputs (default `index.html`) |
+| `Extension not allowed for X (ext=".Y")` | Asset extension outside the whitelist | Either reconfigure your build to avoid it, or open a HUB-side request |
+| `Symlink forbidden in dist/` | A `node_modules` link or workspace shortcut crept into `dist/` | Clean and rebuild |
+| `Compression ratio … exceeds 100` | Highly redundant content (often very large empty JSON or padding) | Trim the offending file |
+| `Uncompressed total exceeds … bytes` | Bundle too big | Trim or split |
+| `Final ZIP is … bytes — exceeds 50 MB` | Bundle too big after compression | Trim assets |
+
+---
+
+## License / contact
+
+Internal to Clayens. For questions, contact Batiste.
