@@ -1,0 +1,164 @@
+// ─────────────────────────────────────────────────────────────────────────
+// GENERATED — DO NOT EDIT IN THIS REPO.
+// Source: ai-hub-platform → src/lib/tier2-sdk/protocol.ts
+// Sync: `npm run sync:sdk` (requires AI_HUB_PLATFORM_DIR env var pointing
+//       to a local checkout of ai-hub-platform).
+// Direction is one-way: HUB → template. NEVER edit here — edit at source.
+// ─────────────────────────────────────────────────────────────────────────
+
+import { z } from 'zod'
+
+/**
+ * Tier 2 SDK protocol — V1 wire format for HUB↔bundle communication.
+ *
+ * Shared between the HUB-side bridge (`IframeBridge.tsx` + `bridge-core.ts`)
+ * AND the bundle-side SDK (`ai-hub-sdk.ts`). NO `'server-only'` import — this
+ * module is consumed in the browser by both versants. The HUB is the source
+ * of truth; `ai-hub-app-template` syncs this file in a separate PR.
+ *
+ * ADR-010 anchors the design:
+ *   - The iframe runs `sandbox="allow-scripts"` (no `allow-same-origin`) →
+ *     opaque origin → NO `window.addEventListener('message', …)` is installed
+ *     on the HUB side. Possession of the transferred port is the
+ *     authentication primitive (capability messaging).
+ *   - The init handshake is the ONLY `targetOrigin: '*'` in the codebase
+ *     (transferList confines delivery to the just-mounted iframe). The
+ *     `nonce` it carries is a mount-correlation identifier, NOT an
+ *     authentication secret.
+ *
+ * V1 surface — conservative-by-design — is exactly five message types:
+ *
+ *   Bundle → HUB (port2 → port1):
+ *     - `ready`        : protocol-essential; no payload
+ *     - `getContext`   : capability `context`; carries `id` for correlation
+ *     - `resize`       : protocol-essential; carries `height`
+ *     - `notify`       : capability `notify`; plain-text only, 1..200 chars
+ *
+ *   HUB → bundle (port1 → port2):
+ *     - `context`      : response to `getContext`, matches `id`; carries
+ *                        ONLY `displayName`, `theme`, `locale`. NO `oid`,
+ *                        NO `email`, NO `roles`, NO `tenant`.
+ *     - `theme`        : capability `theme` push; carries new `theme`
+ *
+ * Capability gating happens on the HUB side (`bridge-core.ts`): a bundle
+ * that did not declare a capability in its manifest cannot invoke the
+ * capability's message types, even if it sends a perfectly-formed payload.
+ * The HUB is the trust boundary; the SDK on the bundle side may also
+ * defensively skip non-declared caps for UX, but the HUB does not trust it.
+ *
+ * All inbound port payloads are `Zod.parse()`d. Invalid payloads → silent
+ * drop + audit `postMessageRejected` (audit callback injected; V1 sink is
+ * the browser console, follow-up PR will wire browser-side App Insights).
+ */
+
+/** Init handshake envelope. The HUB posts this to `iframe.contentWindow`
+ *  with `targetOrigin: '*'` and `transfer: [port2]`. The bundle's SDK
+ *  installs a one-shot `window` message listener for this envelope only,
+ *  validates `event.origin === <expected HUB origin>` (the HUB parent is
+ *  NOT opaque — its origin is real and verifiable), captures `event.ports[0]`,
+ *  and removes the listener. */
+export const InitEnvelopeSchema = z.object({
+  type: z.literal('aihub:init'),
+  /** Mount-correlation identifier. NOT a secret, NOT an authenticator.
+   *  Possession of the transferred port is the authorisation primitive
+   *  (ADR-010). The nonce is a log/correlation handle so audit consumers
+   *  can tie events to a specific iframe mount. */
+  nonce: z.string().min(1).max(128),
+})
+export type InitEnvelope = z.infer<typeof InitEnvelopeSchema>
+
+/* ─────────────── Bundle → HUB (FromBundle) ─────────────── */
+
+export const ReadySchema = z.object({
+  type: z.literal('ready'),
+})
+export type ReadyMessage = z.infer<typeof ReadySchema>
+
+export const GetContextSchema = z.object({
+  type: z.literal('getContext'),
+  /** Correlation id; the HUB echoes it back on the matching `context`
+   *  response. Bounded to keep the discriminated union tight; uuid v4
+   *  fits comfortably. */
+  id: z.string().min(1).max(64),
+})
+export type GetContextMessage = z.infer<typeof GetContextSchema>
+
+export const ResizeSchema = z.object({
+  type: z.literal('resize'),
+  /** Pixel height. Clamped server-side regardless; this is a sanity
+   *  cap so a bundle cannot push absurd values that defeat the clamp. */
+  height: z.number().int().min(1).max(10000),
+})
+export type ResizeMessage = z.infer<typeof ResizeSchema>
+
+export const NotifySchema = z.object({
+  type: z.literal('notify'),
+  severity: z.enum(['info', 'warn']),
+  /** Plain text, bundle-controlled. The HUB MUST NOT render this in
+   *  the DOM (never `innerHTML`). V1 logs it via the audit callback
+   *  as a separate value (never concatenated into the log string —
+   *  guards against log-injection via newlines / forged event lines).
+   *  Future toast UX will use `textContent`. */
+  message: z.string().min(1).max(200),
+})
+export type NotifyMessage = z.infer<typeof NotifySchema>
+
+export const FromBundleSchema = z.discriminatedUnion('type', [
+  ReadySchema,
+  GetContextSchema,
+  ResizeSchema,
+  NotifySchema,
+])
+export type FromBundleMessage = z.infer<typeof FromBundleSchema>
+
+/* ─────────────── HUB → bundle (FromHub) ─────────────── */
+
+export const ContextResponseSchema = z.object({
+  type: z.literal('context'),
+  /** Matches the `id` from the originating `getContext` request. */
+  id: z.string().min(1).max(64),
+  /** Strict-fields-only: `displayName`, `theme`, `locale`.
+   *  NO `oid`, NO `email`, NO `roles`, NO `tenant`. The strict shape
+   *  is the load-bearing constraint that makes the "untrusted recipient"
+   *  invariant (ADR-010 design principle) safe — a stolen port leaks at
+   *  worst a low-sensitivity user context.
+   *
+   *  Tested negatively in `bridge-core.test.ts` (assertions exclude
+   *  every forbidden field). */
+  displayName: z.string().min(1).max(120),
+  theme: z.enum(['light', 'dark']),
+  locale: z.enum(['fr-FR', 'en-US']),
+})
+export type ContextResponseMessage = z.infer<typeof ContextResponseSchema>
+
+export const ThemePushSchema = z.object({
+  type: z.literal('theme'),
+  theme: z.enum(['light', 'dark']),
+})
+export type ThemePushMessage = z.infer<typeof ThemePushSchema>
+
+export const FromHubSchema = z.discriminatedUnion('type', [ContextResponseSchema, ThemePushSchema])
+export type FromHubMessage = z.infer<typeof FromHubSchema>
+
+/* ─────────────── Capability mapping ─────────────── */
+
+/** Manifest capability enum — kept in sync with `src/lib/zod/manifest.ts`. */
+export type Capability = 'notify' | 'theme' | 'context'
+
+/** Which capability gates each from-bundle message type. Types absent
+ *  from this map are protocol-essential and NEVER capability-gated
+ *  (`ready`, `resize`). */
+export const CAPABILITY_FOR_FROM_BUNDLE: Record<string, Capability | undefined> = {
+  ready: undefined,
+  getContext: 'context',
+  resize: undefined,
+  notify: 'notify',
+}
+
+/** Which capability gates each HUB-initiated push. The HUB MUST NOT
+ *  send a `theme` push to a bundle whose manifest did not declare the
+ *  `theme` capability. */
+export const CAPABILITY_FOR_HUB_PUSH: Record<string, Capability | undefined> = {
+  context: 'context',
+  theme: 'theme',
+}
