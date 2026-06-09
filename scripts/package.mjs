@@ -109,6 +109,73 @@ try {
   fail(3, `manifest.entry "${manifest.entry}" is missing from dist/ (looked at ${entryFsPath})`)
 }
 
+// ─── 3-bis. Entry HTML invariants (CORS-free embedding) ──────────────────
+//
+// The HUB serves Tier 2 bundles to a sandbox-opaque iframe and DELIBERATELY
+// does not ship `Access-Control-Allow-Origin` on the byte route. The bundle
+// must therefore embed all JS/CSS INLINE (no `<script src=>` / no
+// `<link href="...assets/">`) so the browser never fetches a subresource.
+// The Vite plugins `viteSingleFile` (inlines everything) and
+// `ai-hub-strip-crossorigin` (defense in depth) handle this at build time.
+//
+// This guard is the post-build assertion that both plugins did their job.
+// Three checks, fail-fast on any miss:
+//
+//   1. No `crossorigin` attribute remains anywhere (singlefile output has
+//      none, and the strip plugin removes any straggler).
+//   2. No `<script ... src=...>` in the entry HTML. Every script must be
+//      inlined as text content under a bare `<script type="module">`.
+//   3. No `<link ... href="...assets/...">` in the entry HTML. Every
+//      stylesheet must be inlined as `<style>` content. (External CDN
+//      `href`s without `assets/` in the path are allowed — e.g. a maker
+//      adding `<link href="https://cdn.fonts/...">` — these get fetched
+//      cross-origin by the browser, which is the maker's responsibility,
+//      not the HUB's.)
+//
+// Together these three guarantee: zero subresource fetches against the
+// HUB byte route. The bundle runs end-to-end with only the HTML response.
+
+const entryHtml = readFileSync(entryFsPath, 'utf8')
+
+const stragglers = entryHtml.match(/\scrossorigin(="[^"]*")?(?=[\s/>])/g)
+if (stragglers) {
+  console.error(
+    `ERROR: ${stragglers.length} \`crossorigin\` attribute(s) still present in ${manifest.entry}.`,
+  )
+  console.error(
+    'The Vite plugin `ai-hub-strip-crossorigin` should have removed them at build time.',
+  )
+  console.error('Check vite.config.ts and dist/' + manifest.entry + '. Matches:')
+  for (const s of stragglers) console.error(`  -${s}`)
+  process.exit(3)
+}
+
+const externalScripts = entryHtml.match(/<script\b[^>]*\ssrc\s*=/gi)
+if (externalScripts) {
+  console.error(
+    `ERROR: ${externalScripts.length} <script src=...> tag(s) found in ${manifest.entry}.`,
+  )
+  console.error('The HUB cannot serve external JS sub-resources to the opaque iframe.')
+  console.error(
+    'Every <script> must be INLINE (no src=). Check viteSingleFile() config in vite.config.ts.',
+  )
+  for (const s of externalScripts) console.error(`  ${s}`)
+  process.exit(3)
+}
+
+const externalStylesheets = entryHtml.match(/<link\b[^>]*\shref\s*=\s*"[^"]*assets\/[^"]*"[^>]*>/gi)
+if (externalStylesheets) {
+  console.error(
+    `ERROR: ${externalStylesheets.length} <link href="...assets/...">  tag(s) found in ${manifest.entry}.`,
+  )
+  console.error('The HUB cannot serve external CSS sub-resources to the opaque iframe.')
+  console.error(
+    'Every <link rel="stylesheet"> must become an inline <style>. Check viteSingleFile() config in vite.config.ts.',
+  )
+  for (const s of externalStylesheets) console.error(`  ${s}`)
+  process.exit(3)
+}
+
 // ─── 4. Copy manifest into dist/ ─────────────────────────────────────────
 
 writeFileSync(join(distDir, 'manifest.json'), manifestRaw, 'utf8')

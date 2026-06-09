@@ -181,6 +181,67 @@ means the handshake never validated. Check, in order:
 
 ---
 
+## Why the build inlines all JS/CSS into a single HTML file
+
+The HUB serves Tier 2 bundles inside an iframe with
+`sandbox="allow-scripts"` (no `allow-same-origin`), which makes the
+iframe's origin **opaque** (`origin === 'null'`). The HUB
+**deliberately does not ship** `Access-Control-Allow-Origin` on the
+byte route — security decision #24-bis: CORP-only override
+(`Cross-Origin-Resource-Policy: cross-origin`), no CORS opened.
+
+This means **any subresource fetch from inside the iframe fails**:
+
+- `<script type="module" src="...">` is fetched in CORS mode **by the
+  WHATWG HTML spec**, regardless of the `crossorigin` attribute. CORS
+  requires `Access-Control-Allow-Origin` on the response. The HUB
+  ships none → browser blocks → bundle never runs.
+- `<link rel="stylesheet" href="...">` with Vite's default
+  `crossorigin` attribute also enters CORS mode. Same outcome.
+
+We close the whole class of cross-origin negotiation **structurally**:
+the build inlines every JS and CSS asset directly into `index.html` as
+the script's text content / a `<style>` tag. **There is no
+subresource to fetch. CORS becomes irrelevant.**
+
+This is done by the `viteSingleFile` plugin in `vite.config.ts`. The
+output `index.html` contains the entire app (HTML + inline JS +
+inline CSS). The ZIP that ships to the HUB has only **two entries**:
+`manifest.json` and `index.html`.
+
+The `ai-hub-strip-crossorigin` plugin and the post-build guard in
+`scripts/package.mjs` are kept as **defense in depth**. With
+`viteSingleFile` in front there is nothing for them to strip, but they
+catch regressions:
+
+- If a maker adds an external CDN asset (`<link href="https://cdn..."
+  crossorigin>`), the strip cleans it up.
+- If a future Vite/singlefile interaction emits `<script src=>` or
+  `<link href="...assets/">` again, the post-build guard fails the
+  build before any ZIP is shipped.
+
+### Implications for makers
+
+- **Bundle size matters for the HTML.** All your JS + CSS lives inside
+  `index.html`. With Vite's tree-shaking and minification this is fine
+  for any normal Tier 2 widget (calculators, dashboards, simulators),
+  but if you find yourself building a 5 MB SPA with 30 dynamic chunks,
+  the inlining model is no longer the right fit — talk to the platform
+  team about dedicated-subdomain embedding before forking the config.
+
+- **No code splitting.** Dynamic `import()` is inlined into the main
+  chunk. Most Tier 2 apps don't need splitting; if yours does, see
+  the note above.
+
+- **Sourcemaps are disabled in production builds** (singlefile would
+  either bloat the HTML with a 240 KB sourcemap or emit a separate
+  `.map` the HUB has to serve anyway). Re-enable for local debugging
+  with `vite build --sourcemap`.
+
+**Do not remove `viteSingleFile` or the strip plugin** without
+re-reading the HUB threat-model (chains #24 / #24-bis) and
+re-architecting the HUB embedding model.
+
 ## Build and package
 
 ```bash
