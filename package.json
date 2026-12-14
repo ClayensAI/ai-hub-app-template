@@ -13,7 +13,7 @@
   "devDependencies": {
     "@types/archiver": "^6.0.3",
     "@types/node": "^20.17.10",
-    "archiver": "^7.0.1",
+    "archiver": "^8.0.0",
     "tsx": "^4.19.2",
     "typescript": "^5.9.3",
     "vite": "^6.3.5",
