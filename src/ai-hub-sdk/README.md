@@ -5,7 +5,7 @@ They are the contract between the bundle and the HUB.
 
 | File | Source on HUB | Purpose |
 |---|---|---|
-| `protocol.ts` | `src/lib/tier2-sdk/protocol.ts` | Zod schemas + types for the 5 message types + capability maps |
+| `protocol.ts` | `src/lib/tier2-sdk/protocol.ts` | Zod schemas + types for the 7 message types + capability maps |
 | `ai-hub-sdk.ts` | `src/lib/tier2-sdk/ai-hub-sdk.ts` | `connectToHub({ hubOrigin })` + `buildAiHubApi(port)` |
 | `manifest-schema.ts` | `src/lib/zod/manifest.ts` (with `import 'server-only'` stripped) | `ManifestSchema` Zod for local validation before zip |
 | `path-safety.ts` | `src/lib/storage/path-safety.ts` (with `import 'server-only'` stripped) | `isUnsafePath` + `ALLOWED_EXTENSIONS` for the package script |

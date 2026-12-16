@@ -1,14 +1,14 @@
 // ─────────────────────────────────────────────────────────────────────────
 // GENERATED — DO NOT EDIT IN THIS REPO.
 // Source: ai-hub-platform → src/lib/zod/manifest.ts
-// Sync: `npm run sync:sdk` (requires AI_HUB_PLATFORM_DIR env var).
+// Sync: `npm run sync:sdk` (requires AI_HUB_PLATFORM_DIR env var pointing
+//       to a local checkout of ai-hub-platform).
 // Direction is one-way: HUB → template. NEVER edit here — edit at source.
 //
 // NOTE: the source file on the HUB starts with `import 'server-only'`.
 // That line is STRIPPED on sync (the only sanctioned modification).
 // All other content is byte-for-byte identical.
 // ─────────────────────────────────────────────────────────────────────────
-
 import { z } from 'zod'
 
 /**
@@ -64,7 +64,7 @@ export const ManifestSchema = z.object({
     .max(500)
     .refine(SAFE_RELATIVE_PATH, 'icon must be a safe relative path')
     .optional(),
-  capabilities: z.array(z.enum(['notify', 'theme', 'context'])).default([]),
+  capabilities: z.array(z.enum(['notify', 'theme', 'context', 'download'])).default([]),
 })
 
 export type Manifest = z.infer<typeof ManifestSchema>
