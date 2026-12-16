@@ -5,7 +5,6 @@
 //       to a local checkout of ai-hub-platform).
 // Direction is one-way: HUB → template. NEVER edit here — edit at source.
 // ─────────────────────────────────────────────────────────────────────────
-
 /**
  * window.aiHub SDK — bundle-side (Tier 2).
  *
@@ -34,6 +33,9 @@
 import {
   type Capability,
   type ContextResponseMessage,
+  DOWNLOAD_MAX_BYTES,
+  type DownloadRejectReason,
+  type DownloadRequestMessage,
   FromHubSchema,
   InitEnvelopeSchema,
   type NotifyMessage,
@@ -90,7 +92,18 @@ export type AiHubApi = {
    *  message text), and renders the text via `textContent` (NEVER
    *  `innerHTML`) when a toast UX lands. V1: HUB logs via console only. */
   notify(severity: 'info' | 'warn', message: string): void
+  /** Asks the HUB to let the user save a file (capability `download`,
+   *  ADR-029). The sandboxed iframe cannot download by itself; the HUB
+   *  checks the type (pdf, docx, xlsx, pptx, txt — signature included) and
+   *  size (≤ 25 MB), shows a confirmation bar, and saves the file only when
+   *  the USER clicks Download. Resolves once the user decided or the HUB
+   *  refused. `bytes` is copied, your buffer stays usable. */
+  download(file: { name: string; bytes: ArrayBuffer | Uint8Array }): Promise<DownloadOutcome>
 }
+
+export type DownloadOutcome =
+  | { outcome: 'saved' | 'dismissed' }
+  | { outcome: 'rejected'; reason: DownloadRejectReason | 'timeout' }
 
 export class HubInitTimeoutError extends Error {
   constructor() {
@@ -101,6 +114,9 @@ export class HubInitTimeoutError extends Error {
 
 const DEFAULT_INIT_TIMEOUT_MS = 10_000
 const GET_CONTEXT_TIMEOUT_MS = 5_000
+/** The user may take a while to click — generous, but bounded so a HUB that
+ *  never answers (capability not declared) does not leak the promise. */
+const DOWNLOAD_TIMEOUT_MS = 10 * 60_000
 
 /**
  * Connect the bundle to the HUB. Returns a Promise that resolves to
@@ -173,6 +189,10 @@ export function buildAiHubApi(port: MessagePort): AiHubApi {
     }
   >()
   const themeSubscribers = new Set<(theme: 'light' | 'dark') => void>()
+  const pendingDownloads = new Map<
+    string,
+    { resolve: (o: DownloadOutcome) => void; timer: ReturnType<typeof setTimeout> }
+  >()
 
   port.onmessage = (event: MessageEvent): void => {
     // Defensive: validate every HUB-outbound message against FromHubSchema.
@@ -204,6 +224,18 @@ export function buildAiHubApi(port: MessagePort): AiHubApi {
           // break the others.
         }
       }
+      return
+    }
+    if (parsed.data.type === 'downloadResult') {
+      const pending = pendingDownloads.get(parsed.data.id)
+      if (!pending) return
+      clearTimeout(pending.timer)
+      pendingDownloads.delete(parsed.data.id)
+      pending.resolve(
+        parsed.data.outcome === 'rejected'
+          ? { outcome: 'rejected', reason: parsed.data.reason ?? 'unsupported-type' }
+          : { outcome: parsed.data.outcome },
+      )
       return
     }
   }
@@ -241,6 +273,30 @@ export function buildAiHubApi(port: MessagePort): AiHubApi {
     notify(severity: 'info' | 'warn', message: string): void {
       const payload: NotifyMessage = { type: 'notify', severity, message }
       port.postMessage(payload)
+    },
+    download(file: { name: string; bytes: ArrayBuffer | Uint8Array }): Promise<DownloadOutcome> {
+      // Copy, then transfer the copy: zero-copy to the HUB without detaching
+      // the caller's buffer (the app typically keeps displaying the file).
+      const copy =
+        file.bytes instanceof Uint8Array ? file.bytes.slice().buffer : file.bytes.slice(0)
+      if (copy.byteLength > DOWNLOAD_MAX_BYTES) {
+        return Promise.resolve({ outcome: 'rejected', reason: 'too-large' })
+      }
+      const id = generateId()
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          pendingDownloads.delete(id)
+          resolve({ outcome: 'rejected', reason: 'timeout' })
+        }, DOWNLOAD_TIMEOUT_MS)
+        pendingDownloads.set(id, { resolve, timer })
+        const payload: DownloadRequestMessage = {
+          type: 'download',
+          id,
+          name: file.name,
+          bytes: copy,
+        }
+        port.postMessage(payload, [copy])
+      })
     },
   }
 }

@@ -5,7 +5,6 @@
 //       to a local checkout of ai-hub-platform).
 // Direction is one-way: HUB → template. NEVER edit here — edit at source.
 // ─────────────────────────────────────────────────────────────────────────
-
 import { z } from 'zod'
 
 /**
@@ -26,19 +25,27 @@ import { z } from 'zod'
  *     `nonce` it carries is a mount-correlation identifier, NOT an
  *     authentication secret.
  *
- * V1 surface — conservative-by-design — is exactly five message types:
+ * V1 surface — conservative-by-design — is exactly seven message types:
  *
  *   Bundle → HUB (port2 → port1):
  *     - `ready`        : protocol-essential; no payload
  *     - `getContext`   : capability `context`; carries `id` for correlation
  *     - `resize`       : protocol-essential; carries `height`
  *     - `notify`       : capability `notify`; plain-text only, 1..200 chars
+ *     - `download`     : capability `download` (ADR-029); carries `id`, a
+ *                        file `name` and the file `bytes` (ArrayBuffer,
+ *                        transferred). The HUB validates type + signature,
+ *                        then asks the USER to confirm in HUB chrome; the
+ *                        download itself starts from the HUB page, never
+ *                        from the sandboxed iframe.
  *
  *   HUB → bundle (port1 → port2):
  *     - `context`      : response to `getContext`, matches `id`; carries
  *                        ONLY `displayName`, `theme`, `locale`. NO `oid`,
  *                        NO `email`, NO `roles`, NO `tenant`.
  *     - `theme`        : capability `theme` push; carries new `theme`
+ *     - `downloadResult`: response to an accepted-for-processing `download`,
+ *                        matches `id`; `saved` | `dismissed` | `rejected`.
  *
  * Capability gating happens on the HUB side (`bridge-core.ts`): a bundle
  * that did not declare a capability in its manifest cannot invoke the
@@ -103,11 +110,34 @@ export const NotifySchema = z.object({
 })
 export type NotifyMessage = z.infer<typeof NotifySchema>
 
+/** Hard cap on a downloadable file (ADR-029). Shared with the bundle-side
+ *  SDK so it can refuse early; the HUB re-checks regardless. */
+export const DOWNLOAD_MAX_BYTES = 25 * 1024 * 1024
+
+/** Realm-safe ArrayBuffer check: `instanceof` fails across realms (iframe,
+ *  structured clone in some test environments), the brand check does not. */
+const isArrayBuffer = (v: unknown): v is ArrayBuffer =>
+  Object.prototype.toString.call(v) === '[object ArrayBuffer]'
+
+export const DownloadRequestSchema = z.object({
+  type: z.literal('download'),
+  /** Correlation id, echoed on the matching `downloadResult`. */
+  id: z.string().min(1).max(64),
+  /** Bundle-proposed file name. Untrusted: the HUB sanitises it
+   *  (`download-policy.ts`) and never uses it to build a path. */
+  name: z.string().min(1).max(255),
+  /** File content. Size is NOT capped here so an oversized file gets an
+   *  explicit `too-large` result instead of a silent drop. */
+  bytes: z.custom<ArrayBuffer>(isArrayBuffer, 'bytes must be an ArrayBuffer'),
+})
+export type DownloadRequestMessage = z.infer<typeof DownloadRequestSchema>
+
 export const FromBundleSchema = z.discriminatedUnion('type', [
   ReadySchema,
   GetContextSchema,
   ResizeSchema,
   NotifySchema,
+  DownloadRequestSchema,
 ])
 export type FromBundleMessage = z.infer<typeof FromBundleSchema>
 
@@ -137,13 +167,36 @@ export const ThemePushSchema = z.object({
 })
 export type ThemePushMessage = z.infer<typeof ThemePushSchema>
 
-export const FromHubSchema = z.discriminatedUnion('type', [ContextResponseSchema, ThemePushSchema])
+export const DownloadRejectReasonSchema = z.enum([
+  'busy',
+  'empty',
+  'too-large',
+  'unsupported-type',
+  'type-mismatch',
+])
+export type DownloadRejectReason = z.infer<typeof DownloadRejectReasonSchema>
+
+export const DownloadResultSchema = z.object({
+  type: z.literal('downloadResult'),
+  id: z.string().min(1).max(64),
+  /** `saved`: the user clicked Download in HUB chrome. `dismissed`: the user
+   *  declined. `rejected`: the HUB refused (see `reason`). */
+  outcome: z.enum(['saved', 'dismissed', 'rejected']),
+  reason: DownloadRejectReasonSchema.optional(),
+})
+export type DownloadResultMessage = z.infer<typeof DownloadResultSchema>
+
+export const FromHubSchema = z.discriminatedUnion('type', [
+  ContextResponseSchema,
+  ThemePushSchema,
+  DownloadResultSchema,
+])
 export type FromHubMessage = z.infer<typeof FromHubSchema>
 
 /* ─────────────── Capability mapping ─────────────── */
 
 /** Manifest capability enum — kept in sync with `src/lib/zod/manifest.ts`. */
-export type Capability = 'notify' | 'theme' | 'context'
+export type Capability = 'notify' | 'theme' | 'context' | 'download'
 
 /** Which capability gates each from-bundle message type. Types absent
  *  from this map are protocol-essential and NEVER capability-gated
@@ -153,6 +206,7 @@ export const CAPABILITY_FOR_FROM_BUNDLE: Record<string, Capability | undefined> 
   getContext: 'context',
   resize: undefined,
   notify: 'notify',
+  download: 'download',
 }
 
 /** Which capability gates each HUB-initiated push. The HUB MUST NOT
@@ -161,4 +215,5 @@ export const CAPABILITY_FOR_FROM_BUNDLE: Record<string, Capability | undefined> 
 export const CAPABILITY_FOR_HUB_PUSH: Record<string, Capability | undefined> = {
   context: 'context',
   theme: 'theme',
+  downloadResult: 'download',
 }
