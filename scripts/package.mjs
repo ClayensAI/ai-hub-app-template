@@ -17,6 +17,7 @@
 //        - accumulate uncompressedTotal + entryCount
 //        - enforce caps: ≤ 1000 entries, ≤ 200 MB uncompressed,
 //          per-entry ratio ≤ 100
+//   5-bis. Refuse key-like strings (secret scan, ADR-030).
 //   6. Zip via `archiver` (deflate, Unix-style filenames, no directory entries).
 //   7. Post-check: ZIP ≤ 50 MB compressed.
 //
@@ -234,6 +235,53 @@ for (const item of walk(distDir)) {
 }
 
 console.log(`Walked dist/: ${entryCount} entries, ${uncompressedTotal} uncompressed bytes.`)
+
+// ─── 5-bis. Secret scan ──────────────────────────────────────────────────
+//
+// Everything in the bundle is readable by every user of the app. A key
+// written in the code (an Azure Function `?code=`, a Power Automate flow
+// `sig=`, an API key, a bearer token) leaks the moment the app is
+// published. Private services are called through the HUB relay instead:
+// `aiHub.callBackend({ backend: 'name' })`, keys stored on the HUB
+// (ADR-030). This scan is a safety net, not a guarantee.
+//
+// False positive? Re-run with AIHUB_ALLOW_SECRET_LOOKALIKES=1 after checking
+// the match is not a real key.
+
+const TEXT_EXTENSIONS = new Set(['.html', '.htm', '.js', '.mjs', '.css', '.json', '.txt', '.md', '.map', '.webmanifest', '.svg'])
+const SECRET_PATTERNS = [
+  ['URL key parameter (sig/code/key/token)', /[?&](?:sig|code|key|apikey|api-key|api_key|token|access_token|client_secret|subscription-key)=[A-Za-z0-9%_\-.~+/]{16,}/i],
+  ['Azure Functions key header', /x-functions-key["'`]?\s*[:,=]\s*["'`][A-Za-z0-9_\-=]{20,}/i],
+  ['API key header', /(?:api-key|apikey|ocp-apim-subscription-key)["'`]?\s*[:,=]\s*["'`][A-Za-z0-9_\-]{20,}/i],
+  ['Bearer JWT', /Bearer\s+eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}/],
+  ['Storage connection string', /AccountKey=[A-Za-z0-9+/=]{20,}/],
+  ['SAS signature', /[?&]sig=[A-Za-z0-9%+/=]{20,}/],
+  ['Private key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
+]
+
+if (process.env.AIHUB_ALLOW_SECRET_LOOKALIKES === '1') {
+  console.warn('WARNING: secret scan SKIPPED (AIHUB_ALLOW_SECRET_LOOKALIKES=1). Check the bundle by hand.')
+} else {
+  const hits = []
+  for (const f of files) {
+    const dot = f.rel.lastIndexOf('.')
+    if (!TEXT_EXTENSIONS.has(dot >= 0 ? f.rel.slice(dot).toLowerCase() : '')) continue
+    const text = readFileSync(f.full, 'utf8')
+    for (const [label, re] of SECRET_PATTERNS) {
+      const m = re.exec(text)
+      // Never print any part of the value: label, file and position only.
+      if (m) hits.push(`${f.rel}: ${label} (at character ${m.index})`)
+    }
+  }
+  if (hits.length > 0) {
+    console.error('ERROR: the bundle looks like it contains a secret. Anything in the bundle is readable by every user.')
+    for (const h of hits) console.error(`  - ${h}`)
+    console.error('Call private services through the HUB instead: aiHub.callBackend (see README, "Calling a private service").')
+    console.error('If this is a false positive, re-run with AIHUB_ALLOW_SECRET_LOOKALIKES=1.')
+    process.exit(4)
+  }
+  console.log('Secret scan: no key-like strings found.')
+}
 
 // ─── 6. Zip ──────────────────────────────────────────────────────────────
 

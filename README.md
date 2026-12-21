@@ -90,6 +90,8 @@ const aiHub = await connectToHub({
 | `onThemeChange(cb)` | `theme` | Subscribe to HUB theme pushes. V1 sends one initial theme after `ready` if the cap is declared; further pushes will fire when the HUB theme switcher lands. Returns an unsubscribe function. |
 | `resize(height)` | — | Ask the HUB to set the iframe's height (integer px, 1..10000). Out-of-range values are dropped by the HUB. |
 | `notify(severity, message)` | `notify` | Send a transient notification. Plain text 1..200 chars, severity `'info'` or `'warn'`. The HUB audits severity + length only — the text never enters the audit string (log-injection guard). |
+| `download({ name, bytes })` | `download` | Ask the HUB to save a file for the user (the sandbox blocks downloads from the iframe). The HUB checks type, signature and size (≤ 25 MB) and saves only when the user clicks in the HUB's own bar. |
+| `callBackend({ backend, … })` | `backend` | Call a private service through the HUB relay — the HUB adds the service's keys server-side. See [Calling a private service](#calling-a-private-service). |
 
 ### Capability gates — declare what you call
 
@@ -102,6 +104,8 @@ capability you did not declare.
 | `getContext()` | `"context"` |
 | `onThemeChange(...)` (to receive theme pushes) | `"theme"` |
 | `notify(...)` | `"notify"` |
+| `download(...)` | `"download"` |
+| `callBackend(...)` | `"backend"` |
 | `ready()` / `resize(...)` | (no declaration needed) |
 
 If you call a method whose capability is not declared, the HUB drops the
@@ -111,11 +115,100 @@ DevTools console. Your call has no effect.
 ### Why a stolen / forwarded port is bounded by design
 
 The HUB↔bundle channel is a `MessageChannel` with port transfer (ADR-010).
-A captured port can carry only the V1 surface above — five message types,
-all read-mostly, none mutating HUB state, none carrying tokens or PII.
+A captured port can carry only the surface above — none of its messages
+carries a token or PII. `callBackend` can only reach backends an admin
+declared for this app, as the signed-in user, rate-limited and audited;
+the keys never cross the port.
 The strict-fields `getContext` response is the load-bearing invariant
 behind this safety: even a malicious/stolen port leaks at most a
 display name, theme, and locale.
+
+---
+
+## Calling a private service
+
+**Never put a key in your app** — not in the code, not in `.env`, not in a
+URL (`?code=`, `sig=`, `api-key`…). Everything in the bundle is readable by
+every user. `npm run package` refuses bundles that look like they contain
+one.
+
+Instead, the HUB calls the service for you and adds the keys on its side:
+
+```
+your app  ──callBackend('translator')──▶  HUB (SSO user checked, keys from Key Vault)  ──▶  your service
+```
+
+### Setup (once per app)
+
+1. Add `"backend"` to `manifest.capabilities`.
+2. Ask a **HUB admin** to declare the backend on your app's page
+   (*My creations → your app → Backends & secrets*): a short name
+   (`translator`) and the service URL. Only admins can set URLs. If the URL
+   you have contains a key (`sig=`, `code=`…), paste it whole: the HUB
+   splits the key off and stores it as a secret.
+3. On the same page, **you** (the owner) add the secrets: a name, where
+   it goes (a header, a query parameter, or `Authorization: Bearer`), and
+   the value. Values are write-only — nobody can read them back, you
+   replace them to rotate.
+
+### Calling
+
+```ts
+// JSON in, JSON out
+const res = await aiHub.callBackend({
+  backend: 'translator',          // the NAME declared on the HUB, never a URL
+  method: 'POST',                 // default POST
+  path: 'jobs',                   // optional, appended to the service URL
+  query: { lang: 'en' },          // optional
+  json: { fileName, fileContent },
+})
+if (!res.ok) throw new Error(`service answered ${res.status}`)
+const { jobId } = res.json<{ jobId: string }>()
+
+// binary in / out
+const pdf = await aiHub.callBackend({
+  backend: 'translator',
+  path: `jobs/${jobId}/result`,
+  method: 'GET',
+  accept: 'application/pdf',
+})
+await aiHub.download({ name: 'translated.pdf', bytes: pdf.arrayBuffer() })
+```
+
+- Resolves for the service's **2xx and 4xx** answers (`status`, `ok`,
+  `contentType`, `arrayBuffer()`, `text()`, `json()`).
+- Rejects with `BackendCallError` and a `reason`: `rate-limited`, `busy`,
+  `timeout`, `too-large`, `not-available` (backend not declared, or no
+  access), `bad-request`, `upstream-error` (service 5xx or redirect),
+  `network`.
+- Limits: request ≤ **80 MB**, response ≤ **40 MB**, **180 s** per call,
+  120 calls/min per user. The HUB runs 4 calls at a time per app window and
+  queues the next 32.
+
+### Work longer than ~3 minutes: the job contract
+
+One call cannot outlast the HUB's limit. For long work, make the service
+asynchronous and poll — each step is an ordinary `callBackend`:
+
+| Step | Request | Answer |
+|---|---|---|
+| start | `POST jobs` | `202 { jobId }` |
+| status | `GET jobs/{jobId}` | `{ status: 'running' \| 'completed' \| 'failed' }` |
+| result | `GET jobs/{jobId}/result` | the bytes |
+
+Poll every 5–10 s, not faster.
+
+### On the service side
+
+- Require the key the HUB sends (Function key, flow `sig`, API key). With
+  the key mandatory, only the HUB can call you.
+- **No CORS** — the browser never calls you directly. Remove any
+  `Access-Control-Allow-Origin: *`.
+- The HUB adds `x-aihub-user-oid` (the signed-in user's Entra object id).
+  You can rely on it only because the key keeps everyone but the HUB out.
+- Never return a URL that contains a key (e.g. Durable Functions'
+  `statusQueryGetUri`). The HUB drops `Location` and `Set-Cookie` anyway.
+- Redirects are not followed: answer directly.
 
 ---
 
@@ -287,7 +380,8 @@ The Tier 2 sandbox is deliberately tight. V1 limitations:
 
 - **No REST calls back to the HUB.** The SDK is a closed capability
   surface. There is no generic "run this" channel by design (`security.md`
-  §14 r7).
+  §14 r7). Private services go through `callBackend` (above), to backends
+  an admin declared — never to an arbitrary URL.
 - **No top-frame navigation.** The iframe is `sandbox="allow-scripts"`
   (no `allow-top-navigation`).
 - **No `eval` / `new Function(string)` of network-fetched code.** The HUB

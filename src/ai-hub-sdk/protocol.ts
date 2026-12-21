@@ -25,7 +25,7 @@ import { z } from 'zod'
  *     `nonce` it carries is a mount-correlation identifier, NOT an
  *     authentication secret.
  *
- * V1 surface — conservative-by-design — is exactly seven message types:
+ * V1 surface — conservative-by-design — is exactly nine message types:
  *
  *   Bundle → HUB (port2 → port1):
  *     - `ready`        : protocol-essential; no payload
@@ -38,6 +38,12 @@ import { z } from 'zod'
  *                        then asks the USER to confirm in HUB chrome; the
  *                        download itself starts from the HUB page, never
  *                        from the sandboxed iframe.
+ *     - `backendRequest`: capability `backend` (ADR-030); carries `id`, a
+ *                        backend NAME (never a URL), method, path, query and
+ *                        an optional body (ArrayBuffer, transferred). The HUB
+ *                        page forwards it to its server-side relay, which
+ *                        adds the app's secrets from Key Vault. No secret and
+ *                        no token ever crosses the port.
  *
  *   HUB → bundle (port1 → port2):
  *     - `context`      : response to `getContext`, matches `id`; carries
@@ -46,6 +52,8 @@ import { z } from 'zod'
  *     - `theme`        : capability `theme` push; carries new `theme`
  *     - `downloadResult`: response to an accepted-for-processing `download`,
  *                        matches `id`; `saved` | `dismissed` | `rejected`.
+ *     - `backendResponse`: answer to a `backendRequest`, matches `id`;
+ *                        backend status + content type + body, or a reason.
  *
  * Capability gating happens on the HUB side (`bridge-core.ts`): a bundle
  * that did not declare a capability in its manifest cannot invoke the
@@ -132,12 +140,43 @@ export const DownloadRequestSchema = z.object({
 })
 export type DownloadRequestMessage = z.infer<typeof DownloadRequestSchema>
 
+/** Relay caps (ADR-030), shared with the bundle-side SDK so it can refuse
+ *  early; the HUB page and the relay route re-check regardless. 80 MB in
+ *  covers a 50 MB document sent as base64 JSON; 40 MB out, its translation. */
+export const BACKEND_MAX_REQUEST_BYTES = 80 * 1024 * 1024
+export const BACKEND_MAX_RESPONSE_BYTES = 40 * 1024 * 1024
+
+export const BACKEND_NAME_PATTERN = /^[a-z][a-z0-9-]{0,31}$/
+
+export const BackendRequestSchema = z.object({
+  type: z.literal('backendRequest'),
+  /** Correlation id, echoed on the matching `backendResponse`. */
+  id: z.string().min(1).max(64),
+  /** Name of a backend an ADMIN declared for this app. The app never
+   *  supplies a URL: it can only reach what the HUB was told to reach. */
+  backend: z.string().regex(BACKEND_NAME_PATTERN),
+  method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']),
+  /** Path under the backend's base URL, `/`-separated (e.g. `jobs/123`).
+   *  Empty = the base URL itself. `.`/`..` segments are refused. */
+  path: z.string().max(512),
+  query: z
+    .record(z.string().min(1).max(64), z.string().max(2048))
+    .refine((q) => Object.keys(q).length <= 50, 'too many query parameters')
+    .optional(),
+  contentType: z.string().min(1).max(200).optional(),
+  accept: z.string().min(1).max(200).optional(),
+  /** Request body. Size is checked by the handler (explicit `too-large`). */
+  body: z.custom<ArrayBuffer>(isArrayBuffer, 'body must be an ArrayBuffer').optional(),
+})
+export type BackendRequestMessage = z.infer<typeof BackendRequestSchema>
+
 export const FromBundleSchema = z.discriminatedUnion('type', [
   ReadySchema,
   GetContextSchema,
   ResizeSchema,
   NotifySchema,
   DownloadRequestSchema,
+  BackendRequestSchema,
 ])
 export type FromBundleMessage = z.infer<typeof FromBundleSchema>
 
@@ -186,17 +225,50 @@ export const DownloadResultSchema = z.object({
 })
 export type DownloadResultMessage = z.infer<typeof DownloadResultSchema>
 
+export const BackendErrorReasonSchema = z.enum([
+  /** Too many calls of this app are already open on this page. */
+  'busy',
+  /** No answer within the time budget (~3 min). Use the job pattern. */
+  'timeout',
+  /** Request or response over the relay caps. */
+  'too-large',
+  /** Too many calls per minute. Retry later. */
+  'rate-limited',
+  /** Unknown backend, capability not declared, or no access. */
+  'not-available',
+  /** Path, query or content type refused by the relay. */
+  'bad-request',
+  /** The backend answered 5xx (or a redirect, which is never followed). */
+  'upstream-error',
+  /** The backend could not be reached, or the connection broke. */
+  'network',
+])
+export type BackendErrorReason = z.infer<typeof BackendErrorReasonSchema>
+
+export const BackendResponseSchema = z.object({
+  type: z.literal('backendResponse'),
+  id: z.string().min(1).max(64),
+  outcome: z.enum(['ok', 'error']),
+  /** Backend HTTP status (2xx or 4xx) when `outcome === 'ok'`. */
+  status: z.number().int().min(200).max(499).optional(),
+  contentType: z.string().max(200).optional(),
+  body: z.custom<ArrayBuffer>(isArrayBuffer, 'body must be an ArrayBuffer').optional(),
+  reason: BackendErrorReasonSchema.optional(),
+})
+export type BackendResponseMessage = z.infer<typeof BackendResponseSchema>
+
 export const FromHubSchema = z.discriminatedUnion('type', [
   ContextResponseSchema,
   ThemePushSchema,
   DownloadResultSchema,
+  BackendResponseSchema,
 ])
 export type FromHubMessage = z.infer<typeof FromHubSchema>
 
 /* ─────────────── Capability mapping ─────────────── */
 
 /** Manifest capability enum — kept in sync with `src/lib/zod/manifest.ts`. */
-export type Capability = 'notify' | 'theme' | 'context' | 'download'
+export type Capability = 'notify' | 'theme' | 'context' | 'download' | 'backend'
 
 /** Which capability gates each from-bundle message type. Types absent
  *  from this map are protocol-essential and NEVER capability-gated
@@ -207,6 +279,7 @@ export const CAPABILITY_FOR_FROM_BUNDLE: Record<string, Capability | undefined> 
   resize: undefined,
   notify: 'notify',
   download: 'download',
+  backendRequest: 'backend',
 }
 
 /** Which capability gates each HUB-initiated push. The HUB MUST NOT
@@ -216,4 +289,5 @@ export const CAPABILITY_FOR_HUB_PUSH: Record<string, Capability | undefined> = {
   context: 'context',
   theme: 'theme',
   downloadResult: 'download',
+  backendResponse: 'backend',
 }
