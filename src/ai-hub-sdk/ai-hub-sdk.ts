@@ -31,6 +31,9 @@
  */
 
 import {
+  BACKEND_MAX_REQUEST_BYTES,
+  type BackendErrorReason,
+  type BackendRequestMessage,
   type Capability,
   type ContextResponseMessage,
   DOWNLOAD_MAX_BYTES,
@@ -99,6 +102,50 @@ export type AiHubApi = {
    *  the USER clicks Download. Resolves once the user decided or the HUB
    *  refused. `bytes` is copied, your buffer stays usable. */
   download(file: { name: string; bytes: ArrayBuffer | Uint8Array }): Promise<DownloadOutcome>
+  /** Calls a private service through the HUB relay (capability `backend`,
+   *  ADR-030). `backend` is the NAME an admin declared for this app on the
+   *  HUB — never a URL. The HUB adds the service's secrets server-side (your
+   *  bundle never holds a key) and forwards the request. Resolves with the
+   *  service's answer for 2xx and 4xx; rejects with `BackendCallError`
+   *  otherwise. Budget ~3 min per call: for longer work, start a job and
+   *  poll it (see the template README). */
+  callBackend(request: BackendCallRequest): Promise<BackendCallResponse>
+}
+
+export type BackendCallRequest = {
+  backend: string
+  /** Default `POST`. */
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+  /** Path under the service's address, e.g. `jobs/123`. Default: none. */
+  path?: string
+  query?: Record<string, string>
+  /** Sent as `application/json`. Use either `json` or `body`. */
+  json?: unknown
+  /** Raw body (binary or text). Set `contentType` with it. */
+  body?: ArrayBuffer | Uint8Array | string
+  contentType?: string
+  accept?: string
+  /** Default 210 s (just above the HUB's own budget). */
+  timeoutMs?: number
+}
+
+export type BackendCallResponse = {
+  /** HTTP status returned by the service (2xx or 4xx). */
+  status: number
+  ok: boolean
+  contentType: string | null
+  arrayBuffer(): ArrayBuffer
+  text(): string
+  json<T = unknown>(): T
+}
+
+export class BackendCallError extends Error {
+  readonly reason: BackendErrorReason | 'timeout'
+  constructor(reason: BackendErrorReason | 'timeout') {
+    super(`Backend call failed: ${reason}`)
+    this.name = 'BackendCallError'
+    this.reason = reason
+  }
 }
 
 export type DownloadOutcome =
@@ -117,6 +164,47 @@ const GET_CONTEXT_TIMEOUT_MS = 5_000
 /** The user may take a while to click — generous, but bounded so a HUB that
  *  never answers (capability not declared) does not leak the promise. */
 const DOWNLOAD_TIMEOUT_MS = 10 * 60_000
+const BACKEND_TIMEOUT_MS = 210_000
+
+/** Copies the caller's data into a fresh, transferable ArrayBuffer. */
+function toTransferableBody(request: BackendCallRequest): {
+  body?: ArrayBuffer
+  contentType?: string
+} {
+  if (request.json !== undefined) {
+    return {
+      body: new TextEncoder().encode(JSON.stringify(request.json)).buffer as ArrayBuffer,
+      contentType: request.contentType ?? 'application/json',
+    }
+  }
+  if (request.body === undefined) return { contentType: request.contentType }
+  if (typeof request.body === 'string') {
+    return {
+      body: new TextEncoder().encode(request.body).buffer as ArrayBuffer,
+      contentType: request.contentType ?? 'text/plain;charset=utf-8',
+    }
+  }
+  const body =
+    request.body instanceof Uint8Array
+      ? (request.body.slice().buffer as ArrayBuffer)
+      : request.body.slice(0)
+  return { body, contentType: request.contentType ?? 'application/octet-stream' }
+}
+
+function buildBackendResponse(
+  status: number,
+  contentType: string | null,
+  buffer: ArrayBuffer,
+): BackendCallResponse {
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    contentType,
+    arrayBuffer: () => buffer,
+    text: () => new TextDecoder().decode(buffer),
+    json: <T>() => JSON.parse(new TextDecoder().decode(buffer)) as T,
+  }
+}
 
 /**
  * Connect the bundle to the HUB. Returns a Promise that resolves to
@@ -193,6 +281,14 @@ export function buildAiHubApi(port: MessagePort): AiHubApi {
     string,
     { resolve: (o: DownloadOutcome) => void; timer: ReturnType<typeof setTimeout> }
   >()
+  const pendingBackend = new Map<
+    string,
+    {
+      resolve: (r: BackendCallResponse) => void
+      reject: (e: BackendCallError) => void
+      timer: ReturnType<typeof setTimeout>
+    }
+  >()
 
   port.onmessage = (event: MessageEvent): void => {
     // Defensive: validate every HUB-outbound message against FromHubSchema.
@@ -236,6 +332,24 @@ export function buildAiHubApi(port: MessagePort): AiHubApi {
           ? { outcome: 'rejected', reason: parsed.data.reason ?? 'unsupported-type' }
           : { outcome: parsed.data.outcome },
       )
+      return
+    }
+    if (parsed.data.type === 'backendResponse') {
+      const pending = pendingBackend.get(parsed.data.id)
+      if (!pending) return
+      clearTimeout(pending.timer)
+      pendingBackend.delete(parsed.data.id)
+      if (parsed.data.outcome === 'ok' && parsed.data.status !== undefined) {
+        pending.resolve(
+          buildBackendResponse(
+            parsed.data.status,
+            parsed.data.contentType ?? null,
+            parsed.data.body ?? new ArrayBuffer(0),
+          ),
+        )
+      } else {
+        pending.reject(new BackendCallError(parsed.data.reason ?? 'upstream-error'))
+      }
       return
     }
   }
@@ -296,6 +410,32 @@ export function buildAiHubApi(port: MessagePort): AiHubApi {
           bytes: copy,
         }
         port.postMessage(payload, [copy])
+      })
+    },
+    callBackend(request: BackendCallRequest): Promise<BackendCallResponse> {
+      const { body, contentType } = toTransferableBody(request)
+      if (body && body.byteLength > BACKEND_MAX_REQUEST_BYTES) {
+        return Promise.reject(new BackendCallError('too-large'))
+      }
+      const id = generateId()
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pendingBackend.delete(id)
+          reject(new BackendCallError('timeout'))
+        }, request.timeoutMs ?? BACKEND_TIMEOUT_MS)
+        pendingBackend.set(id, { resolve, reject, timer })
+        const payload: BackendRequestMessage = {
+          type: 'backendRequest',
+          id,
+          backend: request.backend,
+          method: request.method ?? 'POST',
+          path: (request.path ?? '').replace(/^\/+|\/+$/g, ''),
+          ...(request.query ? { query: request.query } : {}),
+          ...(contentType ? { contentType } : {}),
+          ...(request.accept ? { accept: request.accept } : {}),
+          ...(body ? { body } : {}),
+        }
+        port.postMessage(payload, body ? [body] : [])
       })
     },
   }

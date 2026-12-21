@@ -1,19 +1,14 @@
 // ─────────────────────────────────────────────────────────────────────────
 // GENERATED — DO NOT EDIT IN THIS REPO.
 // Source: ai-hub-platform → src/lib/storage/path-safety.ts
-// Sync: `npm run sync:sdk` (requires AI_HUB_PLATFORM_DIR env var).
+// Sync: `npm run sync:sdk` (requires AI_HUB_PLATFORM_DIR env var pointing
+//       to a local checkout of ai-hub-platform).
 // Direction is one-way: HUB → template. NEVER edit here — edit at source.
 //
 // NOTE: the source file on the HUB starts with `import 'server-only'`.
 // That line is STRIPPED on sync (the only sanctioned modification).
 // All other content is byte-for-byte identical.
-//
-// This module imports `node:path` and is NOT browser-safe. It is used by
-// `scripts/package.mjs` (Node) for local manifest + bundle pre-validation
-// before the ZIP is uploaded. Vite does not bundle it (main.ts does not
-// reach it).
 // ─────────────────────────────────────────────────────────────────────────
-
 import path from 'node:path'
 
 /**

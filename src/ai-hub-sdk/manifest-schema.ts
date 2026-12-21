@@ -64,7 +64,10 @@ export const ManifestSchema = z.object({
     .max(500)
     .refine(SAFE_RELATIVE_PATH, 'icon must be a safe relative path')
     .optional(),
-  capabilities: z.array(z.enum(['notify', 'theme', 'context', 'download'])).default([]),
+  // `backend` (ADR-030): calls to admin-declared private services through the
+  // HUB relay. Declaring it grants nothing by itself — an admin must still
+  // declare the backend for this app.
+  capabilities: z.array(z.enum(['notify', 'theme', 'context', 'download', 'backend'])).default([]),
 })
 
 export type Manifest = z.infer<typeof ManifestSchema>
