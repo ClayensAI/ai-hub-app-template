@@ -118,9 +118,10 @@ export const NotifySchema = z.object({
 })
 export type NotifyMessage = z.infer<typeof NotifySchema>
 
-/** Hard cap on a downloadable file (ADR-029). Shared with the bundle-side
- *  SDK so it can refuse early; the HUB re-checks regardless. */
-export const DOWNLOAD_MAX_BYTES = 25 * 1024 * 1024
+/** Hard cap on a downloadable file (ADR-029; 50 MB since the 2026-12-22
+ *  amendment, so a zip of several documents fits). Shared with the
+ *  bundle-side SDK so it can refuse early; the HUB re-checks regardless. */
+export const DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024
 
 /** Realm-safe ArrayBuffer check: `instanceof` fails across realms (iframe,
  *  structured clone in some test environments), the brand check does not. */
@@ -141,10 +142,12 @@ export const DownloadRequestSchema = z.object({
 export type DownloadRequestMessage = z.infer<typeof DownloadRequestSchema>
 
 /** Relay caps (ADR-030), shared with the bundle-side SDK so it can refuse
- *  early; the HUB page and the relay route re-check regardless. 80 MB in
- *  covers a 50 MB document sent as base64 JSON; 40 MB out, its translation. */
+ *  early; the HUB page and the relay route re-check regardless. Both cover
+ *  a 50 MB document carried as base64 in JSON (~67 MB): 80 MB in leaves room
+ *  for a glossary, 72 MB out for the JSON around a 50 MB result — the
+ *  largest file `download` accepts (ADR-029). */
 export const BACKEND_MAX_REQUEST_BYTES = 80 * 1024 * 1024
-export const BACKEND_MAX_RESPONSE_BYTES = 40 * 1024 * 1024
+export const BACKEND_MAX_RESPONSE_BYTES = 72 * 1024 * 1024
 
 export const BACKEND_NAME_PATTERN = /^[a-z][a-z0-9-]{0,31}$/
 
@@ -212,6 +215,9 @@ export const DownloadRejectReasonSchema = z.enum([
   'too-large',
   'unsupported-type',
   'type-mismatch',
+  /** A `.zip` whose contents the HUB refuses (inner type, unsafe name,
+   *  encryption, symlink, bomb-like ratio, malformed structure). */
+  'unsafe-archive',
 ])
 export type DownloadRejectReason = z.infer<typeof DownloadRejectReasonSchema>
 

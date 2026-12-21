@@ -90,7 +90,7 @@ const aiHub = await connectToHub({
 | `onThemeChange(cb)` | `theme` | Subscribe to HUB theme pushes. V1 sends one initial theme after `ready` if the cap is declared; further pushes will fire when the HUB theme switcher lands. Returns an unsubscribe function. |
 | `resize(height)` | — | Ask the HUB to set the iframe's height (integer px, 1..10000). Out-of-range values are dropped by the HUB. |
 | `notify(severity, message)` | `notify` | Send a transient notification. Plain text 1..200 chars, severity `'info'` or `'warn'`. The HUB audits severity + length only — the text never enters the audit string (log-injection guard). |
-| `download({ name, bytes })` | `download` | Ask the HUB to save a file for the user (the sandbox blocks downloads from the iframe). The HUB checks type, signature and size (≤ 25 MB) and saves only when the user clicks in the HUB's own bar. |
+| `download({ name, bytes })` | `download` | Ask the HUB to save a file for the user (the sandbox blocks downloads from the iframe). Allowed: `.pdf`, `.docx`, `.xlsx`, `.pptx`, `.txt`, and `.zip` of those. The HUB checks type, signature and size (≤ 50 MB) and saves only when the user clicks in the HUB's confirmation. See [Downloading several files as one zip](#downloading-several-files-as-one-zip). |
 | `callBackend({ backend, … })` | `backend` | Call a private service through the HUB relay — the HUB adds the service's keys server-side. See [Calling a private service](#calling-a-private-service). |
 
 ### Capability gates — declare what you call
@@ -181,9 +181,32 @@ await aiHub.download({ name: 'translated.pdf', bytes: pdf.arrayBuffer() })
   `timeout`, `too-large`, `not-available` (backend not declared, or no
   access), `bad-request`, `upstream-error` (service 5xx or redirect),
   `network`.
-- Limits: request ≤ **80 MB**, response ≤ **40 MB**, **180 s** per call,
+- Limits: request ≤ **80 MB**, response ≤ **72 MB** (a 50 MB file in base64 JSON), **180 s** per call,
   120 calls/min per user. The HUB runs 4 calls at a time per app window and
   queues the next 32.
+
+### Downloading several files as one zip
+
+Build the archive in the browser (for example with
+[`fflate`](https://github.com/101arrowz/fflate)) and hand it to `download`:
+
+```ts
+import { zipSync } from 'fflate'
+
+const archive = zipSync({
+  'Contrat_EN.docx': new Uint8Array(docxBytes),
+  'Budget_EN.xlsx': new Uint8Array(xlsxBytes),
+})
+const result = await aiHub.download({ name: 'traductions.zip', bytes: archive })
+if (result.outcome === 'rejected') console.warn(result.reason)
+```
+
+The HUB reads the archive's table of contents before offering it, and refuses
+it with `unsafe-archive` unless every file inside is a `.pdf`, `.docx`,
+`.xlsx`, `.pptx` or `.txt` (folders are fine; no nested zip), names are plain
+relative paths (no `..`, no `\`, no drive letter, no duplicates), nothing is
+encrypted or a symbolic link, and the archive stays within 500 files and
+200 MB once extracted. The zip itself must be ≤ 50 MB.
 
 ### Work longer than ~3 minutes: the job contract
 

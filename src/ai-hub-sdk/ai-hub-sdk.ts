@@ -98,7 +98,7 @@ export type AiHubApi = {
   /** Asks the HUB to let the user save a file (capability `download`,
    *  ADR-029). The sandboxed iframe cannot download by itself; the HUB
    *  checks the type (pdf, docx, xlsx, pptx, txt — signature included) and
-   *  size (≤ 25 MB), shows a confirmation bar, and saves the file only when
+   *  size (≤ 50 MB), shows a confirmation bar, and saves the file only when
    *  the USER clicks Download. Resolves once the user decided or the HUB
    *  refused. `bytes` is copied, your buffer stays usable. */
   download(file: { name: string; bytes: ArrayBuffer | Uint8Array }): Promise<DownloadOutcome>
